@@ -1,7 +1,7 @@
 {
     "python.languageServer": "Pylance",
     "python.analysis.typeCheckingMode": "basic",
-    "python.analysis.typeshedPaths": ["typings"],
+    "python.analysis.stubPath": "typings",
     "python.analysis.extraPaths": ["lib"],
     "python.analysis.diagnosticSeverityOverrides": {
         "reportMissingModuleSource": "none"
