@@ -6,7 +6,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 |---|---|---|---|
 | 1 | Parpadeo de un LED con `while True` | [`lab1_blink`](lab1_blink/main.py) | ✅ |
 | 2a | Un botón enciende y apaga el LED (toggle) | [`lab2a_toggle`](lab2a_toggle/main.py) | ✅ |
-| 2b | Dos botones: uno enciende, otro apaga | `lab2b_two_buttons` | Pendiente |
+| 2b | Dos botones: uno enciende, otro apaga | [`lab2b_two_buttons`](lab2b_two_buttons/main.py) | ✅ |
 | 3 | OLED muestra el estado de un botón; otro botón invierte los colores | `lab3_oled` | Pendiente |
 | 4 | Interrupción que activa o desactiva el parpadeo | `lab4_interrupt` | Pendiente |
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | `lab5_sensors` | Pendiente |
@@ -281,3 +281,64 @@ Se probó la misma lógica con contadores agregados y, en paralelo, una lectura 
 | Rebotes | Varios cambios del pin por presión | **Ninguno detectado**: exactamente 2 cambios por presión (al presionar y al soltar) |
 
 La predicción de los rebotes no se cumplió: este botón no rebotó de forma visible con lecturas cada 0.2 ms. El antirrebote se mantiene porque no cuesta nada y protege con botones que sí rebotan o que se desgastan con el uso.
+
+---
+
+## Práctica 2b: botón de encendido y botón de apagado
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab2b_two_buttons/main.py
+```
+
+El botón del GPIO 17 enciende el LED de la placa y el del GPIO 18 lo apaga. Al soltar un botón, el LED conserva su estado. Si se presionan los dos, gana el apagado.
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `LED_PIN` | `2` | LED de la placa |
+| `ON_BUTTON_PIN` | `17` | Botón de encendido, a GND |
+| `OFF_BUTTON_PIN` | `18` | Botón de apagado, a GND |
+| `PRESSED` / `RELEASED` | `0` / `1` | Lógica invertida por la pull-up, igual que en la práctica 2a |
+| `POLL_MS` | `30` | Periodo de lectura. Aquí no se necesita para el antirrebote (ver abajo); solo evita leer los botones miles de veces por segundo |
+
+Los dos botones se configuran igual que en la 2a: `Pin.IN` con `Pin.PULL_UP`.
+
+**Nivel en lugar de flanco**
+
+En la 2a, cada presión *cambiaba* el LED, por lo que había que detectar el flanco para no repetir el cambio mientras el botón seguía presionado. Aquí cada botón *fija* un estado: `led.on()` con el LED ya encendido no cambia nada, y lo mismo `led.off()` con el LED apagado. Estas operaciones son **idempotentes**: aplicarlas una vez o muchas da el mismo resultado.
+
+Por eso basta con leer el nivel de cada botón, sin guardar la lectura anterior. Mantener el botón 17 llama a `on()` cada 30 ms y el LED sigue encendido. Por la misma razón, los rebotes no afectan: si el pin rebota, `on()` se llama una o varias veces con el mismo resultado.
+
+**Los dos botones a la vez: gana el apagado**
+
+| Botón 17 (ON) | Botón 18 (OFF) | Resultado |
+|---|---|---|
+| Suelto | Suelto | El LED conserva su estado |
+| Presionado | Suelto | Enciende |
+| Suelto | Presionado | Apaga |
+| Presionado | Presionado | **Apaga** |
+
+Se eligió que gane el apagado por la convención de seguridad en control: el paro tiene prioridad sobre el arranque. Es el comportamiento de un **latch SR con prioridad al reset** (S = botón 17, R = botón 18, Q = LED), el mismo del circuito de arranque y paro con enclavamiento de un motor.
+
+La condición `on_level == PRESSED and off_level == RELEASED` evita un *glitch*. Sin la segunda parte, con los dos botones presionados el ciclo ejecutaría `on()` y, microsegundos después, `off()`: el LED recibiría un pulso de encendido muy corto cada 30 ms.
+
+**Una sola lectura por ciclo**
+
+`on_level` y `off_level` guardan la lectura de cada botón al inicio del ciclo, así los dos `if` deciden con los mismos valores. Si se llamara a `off_button.value()` en cada `if`, el botón podría cambiar entre las dos lecturas y cada `if` vería un estado distinto.
+
+### Resultados
+
+| Caso | Esperado | Resultado |
+|---|---|---|
+| Presionar 17 | Enciende y se queda encendido al soltar | ✅ Medido |
+| Presionar 18 | Apaga y se queda apagado al soltar | ✅ Medido |
+| 18 con el LED ya apagado | Sigue apagado | ✅ Medido |
+| Alternar 17 y 18 rápido | Ningún cambio perdido | ✅ Medido: 14 cambios, uno cada ~300 ms |
+| 17 con el LED ya encendido | Sigue encendido | ✅ Verificado a mano |
+| Mantener 18 y presionar 17 | Sigue apagado | ✅ Verificado a mano |
+| Mantener 17 y presionar 18 | Se apaga mientras 18 está presionado y vuelve a encender al soltarlo | ✅ Verificado a mano |
+
+"Medido": registrado en la placa con una copia del programa que imprime cada cambio de los botones y del LED. "Verificado a mano": observado con el programa real.
