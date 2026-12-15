@@ -8,7 +8,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 2a | Un botón enciende y apaga el LED (toggle) | [`lab2a_toggle`](lab2a_toggle/main.py) | ✅ |
 | 2b | Dos botones: uno enciende, otro apaga | [`lab2b_two_buttons`](lab2b_two_buttons/main.py) | ✅ |
 | 3 | OLED muestra el estado de un botón; otro botón invierte los colores | [`lab3_oled`](lab3_oled/main.py) | ✅ |
-| 4 | Interrupción que activa o desactiva el parpadeo | `lab4_interrupt` | Pendiente |
+| 4 | Interrupción que activa o desactiva el parpadeo | [`lab4_interrupt`](lab4_interrupt/main.py) | ✅ |
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | `lab5_sensors` | Pendiente |
 | 6a | Brillo PWM que sube mientras se mantiene un botón | `lab6a_pwm_button` | Pendiente |
 | 6b | Potenciómetro (ADC) que controla el brillo PWM | `lab6b_pwm_pot` | Pendiente |
@@ -401,3 +401,97 @@ Medido en la placa con una copia del programa que toma el tiempo de cada operaci
 | Ruido al encender | Posible, < 27 ms | No se vio |
 
 `show()` es el 97 % del tiempo de dibujar: lo que cuesta es enviar la imagen, no dibujarla en la RAM.
+
+---
+
+## Práctica 4: interrupción que activa o detiene el parpadeo
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab4_interrupt/main.py
+```
+
+Cada presión del botón del GPIO 17 genera una interrupción que activa o detiene el parpadeo del LED de la placa (500 ms encendido, 500 ms apagado). El ciclo principal solo se encarga del LED.
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `RELEASED` | `1` | Nivel del botón suelto (pull-up) |
+| `DEBOUNCE_MS` | `200` | Cambios del botón más cercanos que esto al último aceptado se consideran rebotes. Permite hasta 5 presiones por segundo |
+| `BLINK_HALF_PERIOD_MS` | `500` | Tiempo entre cambios del LED: periodo de 1 s |
+| `POLL_MS` | `10` | Cada cuánto despierta el ciclo principal; es el retraso máximo de reacción |
+
+**Registrar la interrupción:** `button.irq(handler=on_button_change, trigger=Pin.IRQ_FALLING | Pin.IRQ_RISING)`. La firma es `irq(handler=None, trigger=IRQ_FALLING|IRQ_RISING, *, priority=1, wake=None, hard=False)`.
+
+| Argumento | Valor usado | Significado | Alternativas |
+|---|---|---|---|
+| `handler` | `on_button_change` | Función que se llama en cada interrupción; recibe el `Pin` que la generó | — |
+| `trigger` | `IRQ_FALLING \| IRQ_RISING` | Los dos flancos: al presionar (1 → 0) y al soltar (0 → 1). El `\|` combina los dos bits, como una máscara en C | Solo `IRQ_FALLING` (ver por qué no, más abajo). `IRQ_LOW_LEVEL` se dispara continuamente mientras el botón está presionado |
+| `hard` | sin indicar (`False`) | Interrupción suave | `hard=True` no está disponible para pines en este port: da `extra keyword arguments given` |
+
+**Interrupción suave contra dura**
+
+| | Suave (la que se usa) | Dura (`hard=True`, otros ports) |
+|---|---|---|
+| Qué hace la interrupción real | La ISR del driver, escrita en C, solo agenda la función de Python | La función de Python corre dentro de la ISR |
+| Cuándo corre la función | En la tarea principal, entre dos instrucciones de Python o durante `sleep_ms()` | De inmediato |
+| ¿Puede reservar memoria? | Sí | No: crear listas o números de punto flotante da `MemoryError` |
+| Retraso | Decenas a cientos de µs | Pocos µs |
+
+Es el mismo patrón que en FreeRTOS: una ISR mínima que avisa y una tarea que hace el trabajo. Aquí MicroPython lo hace internamente.
+
+**La función de la interrupción**
+
+| Línea | Explicación |
+|---|---|
+| `global blinking, last_change_ms` | En Python, asignar una variable dentro de una función crea una variable local nueva. `global` hace que la asignación cambie la variable del programa. Para solo leerla no hace falta |
+| `time.ticks_diff(now, last_change_ms) < DEBOUNCE_MS` | Antirrebote: si el cambio llega a menos de 200 ms del último aceptado, se ignora. `ticks_diff()` y no una resta, porque `ticks_ms()` vuelve a 0 cada 2³⁰ ms (~12.4 días) y `ticks_diff()` da el resultado correcto aunque el contador haya dado la vuelta |
+| `last_change_ms = now` | Cualquier cambio aceptado, también al soltar, reinicia la ventana del antirrebote |
+| `if pin.value() == RELEASED: return` | Si el cambio aceptado fue soltar, solo reinicia la ventana y no cambia el parpadeo |
+| `blinking = (blinking == False)` | Invierte el booleano: si era `False`, la comparación da `True`, y al revés. Equivale a `not blinking` sin el operador `not` |
+
+La función no toca el LED: solo cambia la bandera. El LED se maneja en un único lugar, el ciclo principal, así que dos partes del programa nunca escriben el pin al mismo tiempo.
+
+**Por qué se escucha al soltar y por qué la ventana se reinicia también al soltar**
+
+Con interrupciones aparecen rebotes que el *polling* de la práctica 2a no veía: el hardware detecta flancos de nanosegundos, mientras que una lectura cada 0.2 ms pierde los rebotes más rápidos. Al **soltar**, el contacto también rebota (`0 → 1 → 0 → 1`), y ese `1 → 0` intermedio es un flanco de bajada: para una interrupción que solo escucha `IRQ_FALLING`, soltar el botón parece otra presión.
+
+El código llegó a esta forma en tres versiones, cada una medida en la placa:
+
+| Versión | Qué hacía | Problema |
+|---|---|---|
+| 1. Solo `IRQ_FALLING` + antirrebote de 200 ms desde la última presión | La ventana solo se abría al presionar | Si el botón se mantenía más de 200 ms, la ventana ya había vencido al soltar, y los rebotes del soltar se aceptaban como presiones: el LED se activaba o detenía solo |
+| 2. La anterior + `if pin.value() == RELEASED: return` al inicio | Como la interrupción es suave, la función corre un poco después del flanco; si para entonces el pin ya lee 1, era un rebote del soltar y se descarta | Reduce el problema (rechazó 11 interrupciones en la prueba), pero no lo elimina: si la función corre a mitad del rebote, el pin todavía puede leer 0. Aparecieron presiones aceptadas a solo 201 ms entre sí |
+| 3. **Los dos flancos, y cualquier cambio aceptado reinicia la ventana** (versión final) | Al soltar, el flanco de subida abre una ventana nueva de 200 ms; los rebotes del soltar llegan en los milisegundos siguientes y caen dentro de esa ventana | — |
+
+La comprobación del nivel (`pin.value() == RELEASED`) se mantiene en la versión final, pero cambió de función: ya no es un filtro contra rebotes, sino lo que distingue un soltar de una presión una vez que el cambio pasó el antirrebote.
+
+**El ciclo principal no se bloquea 500 ms**
+
+Con `led.toggle()` seguido de `sleep_ms(500)`, una presión para detener podía esperar hasta 500 ms a que terminara la espera. Aquí el ciclo despierta cada 10 ms y compara la hora con `next_toggle_ms`:
+
+| Situación | Qué hace |
+|---|---|
+| `blinking == False` | Apaga el LED y hace `next_toggle_ms = now`, para que al reactivar el parpadeo el LED encienda de inmediato |
+| Ya llegó la hora del siguiente cambio | Cambia el LED y agenda el siguiente |
+| Todavía no es la hora | Duerme 10 ms |
+
+`next_toggle_ms = ticks_add(next_toggle_ms, 500)` calcula el siguiente cambio desde el tiempo ideal, no desde el real (`now + 500`): el retraso de hasta 10 ms de cada cambio no se acumula.
+
+### Resultados
+
+Medido en la placa con copias del programa que registran cada interrupción y el tiempo de reacción.
+
+| Medición | Esperado | Medido |
+|---|---|---|
+| `hard=True` | Disponible (predicción) | **No disponible** en este port: la predicción falló |
+| Reacción al activar o detener | ≤ 10 ms | **0.5 a 10.3 ms** |
+| Medio periodo | 500 ms, cada cambio de 0 a 10 ms tarde, sin acumularse | **492 a 506 ms**, promedio 498.4 ms |
+| Rebotes vistos por la interrupción | Pocos | **33 de 72 interrupciones** rechazadas por el antirrebote (versión final) |
+| Presiones falsas al soltar | Ninguna (versión final) | **0** presiones aceptadas que duraran menos de 40 ms; ningún cambio al soltar en la prueba manual |
+
+El promedio queda por debajo de 500 ms porque el primer cambio de cada activación llega hasta 10 ms tarde (el ciclo estaba dormido cuando entró la interrupción), y los siguientes se agendan desde el tiempo ideal: el primer intervalo de cada racha mide ~492 ms.
+
+En la versión final hubo 23 presiones aceptadas pero solo 16 soltares: en los toques de menos de 200 ms, el flanco de soltar cae dentro de la ventana de la presión y se descarta. No afecta, porque soltar no cambia nada.
