@@ -10,7 +10,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 3 | OLED muestra el estado de un botón; otro botón invierte los colores | [`lab3_oled`](lab3_oled/main.py) | ✅ |
 | 4 | Interrupción que activa o desactiva el parpadeo | [`lab4_interrupt`](lab4_interrupt/main.py) | ✅ |
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | [`lab5_sensors`](lab5_sensors/main.py) | ✅ |
-| 6a | Brillo PWM que sube mientras se mantiene un botón | `lab6a_pwm_button` | Pendiente |
+| 6a | Brillo PWM que sube mientras se mantiene un botón | [`lab6a_pwm_button`](lab6a_pwm_button/main.py) | ✅ |
 | 6b | Potenciómetro (ADC) que controla el brillo PWM | `lab6b_pwm_pot` | Pendiente |
 | 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | `lab7_gpio_class` | Pendiente |
 
@@ -616,3 +616,111 @@ Los sensores no se afectan entre sí: tapar la LDR no movió el NTC y calentar e
 El enunciado pide que las lecturas se hagan **mientras el botón está presionado**, y así se implementó: el programa lee el **nivel** del botón. Para lecturas largas (por ejemplo, mientras se calienta el NTC) resulta incómodo sostenerlo.
 
 Una alternativa más cómoda sería un **toggle**: una presión empieza las lecturas y otra las detiene. Se implementaría con la misma detección de flanco de la práctica 2a (`current == PRESSED and previous == RELEASED`) para alternar una bandera `reading`, y el ciclo leería mientras la bandera esté activa. No se eligió porque se aparta del enunciado; queda como recomendación.
+## Práctica 6a: brillo PWM que sube mientras se mantiene un botón
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab6a_pwm_button/main.py
+```
+
+Mientras se mantiene presionado el botón del GPIO 17, el brillo del rojo del LED RGB sube poco a poco; al llegar al máximo vuelve a 0 y empieza de nuevo. El botón del GPIO 18 hace lo mismo con el azul. Cada color es independiente: si se mantienen los dos, el LED se ve magenta. La terminal muestra el porcentaje de cada color cuando cambia.
+
+```
+Red: 41% | Blue: 0%
+```
+
+### Qué es PWM
+
+El GPIO solo puede estar en 0 V o en 3.3 V. Para que el LED parezca encender a medias, el pin se prende y se apaga muy rápido, y el ojo promedia la luz. Dos números definen la señal:
+
+| Término | Significado | Valor usado |
+|---|---|---|
+| Frecuencia | Cuántos ciclos de encendido/apagado hay por segundo | 5000 Hz (periodo de 200 µs) |
+| Ciclo de trabajo (*duty cycle*) | Qué fracción de cada periodo el pin está en alto | 0 % (apagado) a 100 % (siempre encendido) |
+
+```
+duty 25 %   ‾|___|‾|___|‾|___      el LED se ve tenue
+duty 75 %   ‾‾‾|_|‾‾‾|_|‾‾‾|_      el LED se ve brillante
+```
+
+En el ESP32 esto lo genera el periférico **LEDC** por hardware: una vez configurado, el pin sigue oscilando aunque el programa esté en `sleep`. El código solo cambia el ciclo de trabajo.
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `RED_PIN` / `BLUE_PIN` | `13` / `14` | Rojo y azul del LED RGB. El verde (GPIO 12) es pin de arranque (*strapping*): si está en alto al encender, la ESP32 no arranca. Con el LED a GND no pasa, pero así no hay nada que aclarar |
+| `RED_BUTTON_PIN` / `BLUE_BUTTON_PIN` | `17` / `18` | Un botón por color |
+| `PWM_FREQ_HZ` | `5000` | Muy por encima de lo que el ojo ve parpadear (~100 Hz). La misma que usó el compañero |
+| `DUTY_U16_MAX` | `65535` | Valor de `duty_u16()` que equivale a 100 % |
+| `LEVELS` | `1024` | Pasos de la rampa (0 a 1023), igual que el `duty()` de 10 bits del compañero |
+| `STEP_MS` | `5` | 1024 pasos × ~5.75 ms ≈ 6 s para la rampa completa |
+| `PERCENT` | `100` | Escala del porcentaje que se imprime |
+
+**La salida PWM:** `PWM(Pin(13), freq=5000, duty_u16=0)`
+
+| Argumento | Valor usado | Significado | Alternativas |
+|---|---|---|---|
+| `dest` | `Pin(13)` | Pin por el que sale la señal | — |
+| `freq` | `5000` | Frecuencia en Hz | Más alta reduce la resolución real del LEDC; más baja (<100 Hz) se ve parpadear |
+| `duty_u16` | `0` | Ciclo de trabajo inicial, 0 a 65535. En 0 el LED arranca apagado | `duty_ns` (tiempo en alto en nanosegundos) |
+
+**`duty_u16()` contra `duty()`**
+
+| Método | Rango | Comentario |
+|---|---|---|
+| `duty(d)` | 0 a 1023 | Lo usa el compañero. Solo existe en el puerto ESP32/ESP8266; ya no aparece en la documentación general |
+| `duty_u16(d)` | 0 a 65535 | El estándar de MicroPython en todos los puertos. Si la resolución real del hardware es menor, el driver la ajusta solo |
+
+Para conservar la rampa de 1024 pasos del compañero, el nivel se lleva de 0 a 1023 y se escala:
+
+```python
+red.duty_u16(red_level * DUTY_U16_MAX // (LEVELS - 1))
+```
+
+Se divide entre `LEVELS - 1` (1023) y no entre 1024 para que el nivel 1023 dé exactamente 65535 (100 %). Primero se multiplica y luego se divide (`//`, división entera) para no perder precisión.
+
+**La rampa con `%`**
+
+```python
+if red_button.value() == PRESSED:
+    red_level = (red_level + 1) % LEVELS
+```
+
+Cada vuelta del ciclo con el botón presionado sube un paso. `%` (módulo) devuelve el residuo de la división: `1023 + 1 = 1024`, y `1024 % 1024 = 0`, así que el nivel regresa a 0 sin otro `if`. El compañero lo hace con un `if duty_c == 1024: duty_c = 0` dentro del `if` del botón; aquí se evita el `if` anidado.
+
+Si se graficara el brillo mientras se mantiene el botón, la forma es un **diente de sierra**:
+
+```
+100 %       /|      /|      /
+           / |     / |     /
+          /  |    /  |    /
+  0 %   _/   |___/   |___/
+        ~6 s
+```
+
+**Imprimir solo cuando cambia:** el compañero imprime en cada vuelta (cada 5 ms, unas 400 líneas por segundo con dos LEDs) y la terminal se vuelve ilegible. Aquí se arma el texto, se compara con el último impreso y solo se imprime si es distinto. Como el porcentaje sube 1 cada ~10 pasos, salen ~17 líneas por segundo mientras se mantiene un botón.
+
+### Brillo percibido (gamma)
+
+El ojo no percibe la luz de forma lineal: es mucho más sensible a los cambios con poca luz que con mucha. En teoría, por eso, la rampa lineal del ciclo de trabajo debería verse como un aumento rápido al principio y casi plano al final. La forma habitual de compensarlo es una **corrección gamma**: elevar el nivel a una potencia (~2.2) antes de aplicarlo, por ejemplo con una tabla de 1024 valores precalculados.
+
+No se implementó porque la práctica pide subir el brillo, igual que en la versión del compañero. En la prueba, a simple vista, el brillo se vio subir de forma gradual y caer de golpe al volver a 0; la saturación esperada no fue evidente.
+
+### Resultados
+
+Probado en la placa con un script de medición (la misma lógica más cronómetros), manteniendo primero el botón 17 y luego el 18:
+
+| Qué | Predicción | Medido |
+|---|---|---|
+| Frecuencia PWM | 5000 Hz | 5000 Hz en los dos canales (`pwm.freq()`) |
+| Duración de cada vuelta | 5 ms + trabajo | 5.75 ms en promedio, máximo 7.0 ms (11 161 vueltas) |
+| Rampa completa | ~6–7 s | Azul: 5.9 s. Rojo: 8.1 s (el botón se soltó un momento a mitad de la rampa) |
+| Vuelta a 0 | Sí | Sí: los dos colores pasaron de 100 % a 0 % |
+| Tiempo de cada `print` | — | Máximo 0.19 ms: no afecta la rampa |
+| Colores independientes | Sí | El rojo se quedó fijo en 28 % mientras subía el azul |
+| Brillo percibido | Casi al máximo desde ~30 % | Se vio subir gradual; la saturación no fue evidente a simple vista |
+
+La predicción de la duración fue un poco alta: el trabajo de cada vuelta (dos `duty_u16`, el `format` y la comparación) suma solo ~0.75 ms. Con 1024 × 5.75 ms = 5.89 s, el cálculo coincide con lo medido en el azul.
+
