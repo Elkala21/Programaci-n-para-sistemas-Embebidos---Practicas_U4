@@ -7,7 +7,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 1 | Parpadeo de un LED con `while True` | [`lab1_blink`](lab1_blink/main.py) | ✅ |
 | 2a | Un botón enciende y apaga el LED (toggle) | [`lab2a_toggle`](lab2a_toggle/main.py) | ✅ |
 | 2b | Dos botones: uno enciende, otro apaga | [`lab2b_two_buttons`](lab2b_two_buttons/main.py) | ✅ |
-| 3 | OLED muestra el estado de un botón; otro botón invierte los colores | `lab3_oled` | Pendiente |
+| 3 | OLED muestra el estado de un botón; otro botón invierte los colores | [`lab3_oled`](lab3_oled/main.py) | ✅ |
 | 4 | Interrupción que activa o desactiva el parpadeo | `lab4_interrupt` | Pendiente |
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | `lab5_sensors` | Pendiente |
 | 6a | Brillo PWM que sube mientras se mantiene un botón | `lab6a_pwm_button` | Pendiente |
@@ -342,3 +342,62 @@ La condición `on_level == PRESSED and off_level == RELEASED` evita un *glitch*.
 | Mantener 17 y presionar 18 | Se apaga mientras 18 está presionado y vuelve a encender al soltarlo | ✅ Verificado a mano |
 
 "Medido": registrado en la placa con una copia del programa que imprime cada cambio de los botones y del LED. "Verificado a mano": observado con el programa real.
+
+---
+
+## Práctica 3: estado de un botón en la pantalla OLED
+
+Esta práctica usa el driver `lib/ssd1306.py`, que tiene que estar en la placa: `run` solo envía `main.py`, no los archivos que importa. El comando copia primero la carpeta `lib/` (`cp -r lib :`) y después ejecuta la práctica; el `+` encadena los dos en una sola conexión.
+
+```powershell
+py -3.12 -m mpremote connect COM7 cp -r lib : + run lab3_oled/main.py
+```
+
+La pantalla muestra `Button 17:` y debajo `PRESSED` o `RELEASED` según el botón del GPIO 17. Cada presión del botón del GPIO 18 invierte los colores (fondo blanco y letras negras, y al revés).
+
+### Código, bloque por bloque
+
+**El bus I2C:** `I2C(I2C_ID, sda=Pin(22), scl=Pin(21), freq=400000)`. La firma es `I2C(id, *, scl, sda, freq=400_000, timeout=50_000)`.
+
+| Argumento | Valor usado | Significado | Alternativas |
+|---|---|---|---|
+| `id` | `0` | Periférico I2C por hardware número 0. El ESP32 tiene dos: `0` y `1` | `1` funciona igual. `SoftI2C` genera el protocolo por software: más lento y ocupa el CPU |
+| `sda` / `scl` | `Pin(22)` / `Pin(21)` | Datos y reloj. El ESP32 puede llevar el I2C a casi cualquier pin con la *GPIO matrix* | — |
+| `freq` | `400000` | Reloj a 400 kHz (*Fast Mode*), el máximo del SSD1306. Es el valor por defecto, escrito para que se vea | `100000` (*Standard Mode*): dibujar tardaría ~4 veces más |
+| `timeout` | sin indicar (50 000 µs) | Espera máxima si el esclavo retiene el reloj (*clock stretching*) | — |
+
+**La pantalla:** `ssd1306.SSD1306_I2C(128, 64, i2c)` es el driver oficial de *micropython-lib*. Reserva un **framebuffer** en la RAM del ESP32 (128 × 64 / 8 = **1024 bytes**, un bit por píxel), y envía a la pantalla unos 25 comandos de configuración. La dirección I2C por defecto es `0x3C`.
+
+Dibujar tiene dos pasos:
+
+| Paso | Qué hace | ¿Usa el bus I2C? |
+|---|---|---|
+| `fill()`, `text()` | Modifican el framebuffer en la RAM del ESP32 | No |
+| `show()` | Envía los 1024 bytes a la memoria de la pantalla | Sí: es lo que tarda |
+
+Hasta que se llama a `show()`, la pantalla no cambia. `text(s, x, y, c=1)` usa la fuente integrada de 8 × 8 píxeles: caben 16 caracteres por línea y 8 líneas, y `x, y` es la esquina superior izquierda. El estado va en `y = 16`, con una línea vacía bajo el título.
+
+**`STATE_TEXT`:** un diccionario que asocia cada nivel con su texto (`STATE_TEXT[0]` es `"PRESSED"`). Es una tabla de búsqueda, en lugar de un `if/else`.
+
+**Redibujar solo cuando cambia:** `shown_level` guarda el estado que está en la pantalla, y `show_state()` solo se llama cuando el botón cambia. Redibujar cada 100 ms sin cambios ocuparía el bus I2C el 27 % del tiempo y alargaría cada vuelta del ciclo ~27 ms. `show_state()` es una función porque se dibuja en dos lugares: al arrancar, para que la pantalla no quede vacía, y en cada cambio.
+
+**Invertir los colores:** `oled.invert(1)` envía un solo comando al SSD1306 (`0xA7`; `0xA6` para volver a normal), y el chip invierte la imagen por hardware. El framebuffer no cambia, así que no se redibuja nada. El botón 18 usa la misma detección de flanco de la práctica 2a, y `inverted` alterna entre 0 y 1.
+
+**Ruido al encender:** el SSD1306 guarda datos al azar en su memoria al recibir alimentación. El driver enciende la pantalla y enseguida envía una imagen vacía, así que el ruido, si aparece, dura menos de un `show()` (~27 ms). En las pruebas no se vio.
+
+### Resultados
+
+Medido en la placa con una copia del programa que toma el tiempo de cada operación (61 redibujos y 37 inversiones):
+
+| Medición | Esperado | Medido |
+|---|---|---|
+| Dirección de la pantalla | `0x3C` | `0x3C` |
+| `show()` | 1024 bytes × 9 bits / 400 kHz = 23 ms, más comandos y sobrecarga: 24 a 27 ms | **26.8 ms** (26.785 a 26.945) |
+| `fill()` + 2 × `text()` | Mucho menos que `show()` | **0.68 ms** |
+| `invert()` | Un comando: < 0.5 ms | **0.43 ms** |
+| Inicialización de la pantalla | — | **35.4 ms** |
+| Redibujos | Uno por cambio del botón 17 | Uno por cambio, sin repeticiones |
+| Inversiones | Una por presión del botón 18 | Una por presión |
+| Ruido al encender | Posible, < 27 ms | No se vio |
+
+`show()` es el 97 % del tiempo de dibujar: lo que cuesta es enviar la imagen, no dibujarla en la RAM.
