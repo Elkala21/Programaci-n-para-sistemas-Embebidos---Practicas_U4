@@ -5,7 +5,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | # | Práctica | Carpeta | Estado |
 |---|---|---|---|
 | 1 | Parpadeo de un LED con `while True` | [`lab1_blink`](lab1_blink/main.py) | ✅ |
-| 2a | Un botón enciende y apaga el LED (toggle) | `lab2a_toggle` | Pendiente |
+| 2a | Un botón enciende y apaga el LED (toggle) | [`lab2a_toggle`](lab2a_toggle/main.py) | ✅ |
 | 2b | Dos botones: uno enciende, otro apaga | `lab2b_two_buttons` | Pendiente |
 | 3 | OLED muestra el estado de un botón; otro botón invierte los colores | `lab3_oled` | Pendiente |
 | 4 | Interrupción que activa o desactiva el parpadeo | `lab4_interrupt` | Pendiente |
@@ -204,3 +204,80 @@ El LED de la placa (GPIO 2) se enciende 1 s y se apaga 1 s, sin fin.
 | Error acumulado en 16 s | Unos µs por ciclo | **+1.6 ms** |
 
 `sleep_ms` cuenta desde que se llama, así que el tiempo de `on()`, `off()` y del propio ciclo se suma en cada periodo y el error se acumula (~0.27 s por hora). En la medición, un `print()` por ciclo inflaba un poco ese exceso. Para un LED no importa; para acciones periódicas precisas, el siguiente tiempo se calcula desde el ideal (`siguiente = siguiente + intervalo`).
+
+---
+
+## Práctica 2a: botón toggle
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab2a_toggle/main.py
+```
+
+Cada vez que se presiona el botón del GPIO 17, el LED de la placa (GPIO 2) cambia de estado: si estaba apagado se enciende, y al revés. Mantener el botón presionado no lo vuelve a cambiar.
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `LED_PIN` | `2` | LED de la placa, igual que en la práctica 1 |
+| `BUTTON_PIN` | `17` | Botón conectado entre el GPIO 17 y GND |
+| `PRESSED` | `0` | Con pull-up, el botón presionado conecta el pin a GND y lee 0 |
+| `RELEASED` | `1` | Suelto, la pull-up lleva el pin a 3.3 V y lee 1 |
+| `POLL_MS` | `30` | Periodo de lectura del botón; mayor que la duración de los rebotes (ver abajo) |
+
+`PRESSED` y `RELEASED` dejan claro en el código que la lógica está invertida: presionado es 0.
+
+**`Pin(BUTTON_PIN, Pin.IN, Pin.PULL_UP)`**
+
+| Argumento | Valor usado | Significado | Alternativas |
+|---|---|---|---|
+| `mode` | `Pin.IN` (`1`) | Entrada: el pin solo lee el voltaje | — |
+| `pull` | `Pin.PULL_UP` (`2`) | Resistencia interna (~45 kΩ) del pin a 3.3 V | `Pin.PULL_DOWN` con el botón a 3V3 (lógica directa, otro cableado). Sin pull: al soltar el botón el pin queda flotando y lee 0 o 1 al azar |
+
+**Detección de flanco**
+
+La condición `current == PRESSED and previous == RELEASED` solo es verdadera en la lectura en que el botón pasa de suelto a presionado (flanco de bajada):
+
+| Lectura | `previous` | `current` | ¿Cambia el LED? |
+|---|---|---|---|
+| Suelto | 1 | 1 | No |
+| **Recién presionado** | **1** | **0** | **Sí** |
+| Sigue presionado | 0 | 0 | No |
+| Recién soltado | 0 | 1 | No |
+
+Con una bandera y una espera fija de 200 ms después de cada presión, mantener el botón cambiaría el LED cada 200 ms; con el flanco, cambia una sola vez.
+
+`previous` empieza en `RELEASED`: si el programa arranca con el botón ya presionado, se cuenta como una presión.
+
+**Antirrebote por periodo de lectura**
+
+Al presionar o soltar, el contacto puede rebotar: el pin cambia varias veces entre 0 y 1 durante unos milisegundos (típicamente menos de 10 ms). Si el botón se lee cada 30 ms, cada presión se detecta una sola vez sin código extra. Ejemplo con un rebote entre 100 y 105 ms:
+
+| Tiempo | Lectura | Motivo |
+|---|---|---|
+| 90 ms | 1 | Suelto |
+| 120 ms | 0 | Los rebotes ya terminaron |
+| 150 ms | 0 | Sigue presionado: no hay flanco nuevo |
+
+Si una lectura cae justo durante el rebote, puede dar 0 o 1, pero la siguiente ya es estable: la secuencia queda `1, 0, 0` o `1, 1, 0`, y en ambos casos hay un solo flanco. Al soltar queda `0, 1, 1` o `0, 0, 1`: ningún flanco de bajada.
+
+El costo es que el LED puede tardar hasta 30 ms en responder, lo cual no se percibe. Una persona no presiona más de ~10 veces por segundo (una cada 100 ms), así que no se pierden presiones.
+
+**`led.toggle()`**
+
+Invierte el nivel de la salida. Está disponible en el port de ESP32. Alternativas: `led.value(1 - led.value())`, o una variable propia con el estado del LED, que habría que mantener sincronizada con el pin.
+
+### Resultados
+
+Se probó la misma lógica con contadores agregados y, en paralelo, una lectura rápida del pin cada 0.2 ms para contar los cambios reales.
+
+| | Esperado | Medido |
+|---|---|---|
+| Cambios del LED por presión | 1 | **28 cambios en 28 presiones** |
+| Presiones rápidas | Ninguna perdida | Ninguna perdida, a una presión cada 240 a 270 ms |
+| Mantener presionado | Un solo cambio | Sin cambios durante una pausa de 2.6 s. Probable presión sostenida, no confirmada |
+| Rebotes | Varios cambios del pin por presión | **Ninguno detectado**: exactamente 2 cambios por presión (al presionar y al soltar) |
+
+La predicción de los rebotes no se cumplió: este botón no rebotó de forma visible con lecturas cada 0.2 ms. El antirrebote se mantiene porque no cuesta nada y protege con botones que sí rebotan o que se desgastan con el uso.
