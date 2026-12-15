@@ -9,7 +9,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 2b | Dos botones: uno enciende, otro apaga | [`lab2b_two_buttons`](lab2b_two_buttons/main.py) | ✅ |
 | 3 | OLED muestra el estado de un botón; otro botón invierte los colores | [`lab3_oled`](lab3_oled/main.py) | ✅ |
 | 4 | Interrupción que activa o desactiva el parpadeo | [`lab4_interrupt`](lab4_interrupt/main.py) | ✅ |
-| 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | `lab5_sensors` | Pendiente |
+| 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | [`lab5_sensors`](lab5_sensors/main.py) | ✅ |
 | 6a | Brillo PWM que sube mientras se mantiene un botón | `lab6a_pwm_button` | Pendiente |
 | 6b | Potenciómetro (ADC) que controla el brillo PWM | `lab6b_pwm_pot` | Pendiente |
 | 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | `lab7_gpio_class` | Pendiente |
@@ -27,7 +27,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | Botones 1 / 2 / 3 | 17 / 18 / 19 | A GND, con el pull-up interno |
 | OLED SSD1306 128x64 SDA / SCL | 22 / 21 | I2C, dirección `0x3C`, 3.3 V |
 | LDR | 34 | ADC1, solo entrada |
-| NTC 10 kΩ | 32 | ADC1 |
+| NTC (~2.6 kΩ a 25 °C, ver [calibración](#calibración-del-ntc)) | 32 | ADC1, con resistencia fija de 10 kΩ |
 | Potenciómetro | 35 | ADC1, solo entrada |
 
 Los sensores analógicos usan ADC1, porque el ADC2 no se puede leer mientras el Wi‑Fi está activo.
@@ -495,3 +495,124 @@ Medido en la placa con copias del programa que registran cada interrupción y el
 El promedio queda por debajo de 500 ms porque el primer cambio de cada activación llega hasta 10 ms tarde (el ciclo estaba dormido cuando entró la interrupción), y los siguientes se agendan desde el tiempo ideal: el primer intervalo de cada racha mide ~492 ms.
 
 En la versión final hubo 23 presiones aceptadas pero solo 16 soltares: en los toques de menos de 200 ms, el flanco de soltar cae dentro de la ventana de la presión y se descarta. No afecta, porque soltar no cambia nada.
+
+---
+
+## Práctica 5: lectura de LDR y NTC por ADC
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab5_sensors/main.py
+```
+
+Mientras se mantiene presionado el botón del GPIO 17, el programa lee la LDR (luz) y el NTC (temperatura) cada 500 ms, imprime los valores en la terminal y enciende el LED de la placa como indicador.
+
+```
+LDR: 2738 mV | NTC: 17.8 C
+```
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `READ_PERIOD_MS` | `500` | Dos lecturas por segundo: legibles en la terminal |
+| `LDR_PIN` / `NTC_PIN` | `34` / `32` | ADC1 canal 6 y canal 4. ADC1 porque el ADC2 no se puede leer con el Wi‑Fi activo |
+| `UV_PER_MV` / `UV_PER_V` | `1000` / `1000000` | Conversión de microvoltios a mV y a V |
+| `SUPPLY_V` | `3.3` | Voltaje del divisor del NTC |
+| `FIXED_RESISTOR_OHM` | `10000` | Resistencia fija del divisor del NTC |
+| `NTC_R0_OHM` / `NTC_T0_K` | `3540` / `291.65` | Punto de calibración: resistencia medida del NTC a 18.5 °C (ver *Calibración*) |
+| `NTC_BETA` | `3950` | Constante B del NTC; valor típico, no medido |
+| `KELVIN_OFFSET` | `273.15` | Conversión de kelvin a °C |
+| `NTC_MIN_V` / `NTC_MAX_V` | `0.2` / `3.2` | Fuera de este rango la lectura no es válida (ver *Fuera de rango*) |
+
+**El ADC:** `ADC(Pin(34), atten=ADC.ATTN_11DB)`. La firma es `ADC(id, *, sample_ns, atten)`.
+
+| Argumento | Valor usado | Significado | Alternativas |
+|---|---|---|---|
+| `id` | `Pin(34)` / `Pin(32)` | El pin define el canal del ADC | — |
+| `atten` | `ADC.ATTN_11DB` (`3`) | Atenuador de entrada. Sin atenuar, el ADC mide hasta ~1.1 V; con 11 dB el rango llega a ~3.1 V | `ATTN_0DB` (~0.95 V), `ATTN_2_5DB` (~1.25 V), `ATTN_6DB` (~1.75 V): más finos, pero los divisores llegan a 3.3 V y se saturarían |
+
+**Formas de leer**
+
+| Método | Devuelve | Uso |
+|---|---|---|
+| `read()` | 0 a 4095, crudo | Obsoleto en MicroPython (`deprecated`); igual que `atten()` |
+| `read_u16()` | 0 a 65535, crudo escalado | Portátil entre placas, pero no está en voltios |
+| **`read_uv()`** | **Microvoltios calibrados** | **El que se usa.** El ADC del ESP32 no es lineal y varía entre chips; este método corrige la lectura con la calibración de fábrica grabada en los eFuses del chip (*"VRef calibration in efuse"*, según `esptool`) |
+
+La fórmula del NTC necesita voltios reales: un error de 50 mV equivale a ~1.4 °C.
+
+**`read_temperature_c()`: de voltaje a temperatura**
+
+El NTC está del lado de 3V3 del divisor (3V3 → NTC → GPIO32 → 10 kΩ → GND), igual que la LDR: más temperatura, menos resistencia, más voltaje.
+
+| Paso | Fórmula | Ejemplo (lectura en reposo) |
+|---|---|---|
+| 1. Voltaje | `read_uv() / 1 000 000` | 2.419 V |
+| 2. Resistencia del NTC | `R_fija × (3.3 − V) / V` | 10 000 × 0.881 / 2.419 = 3 642 Ω |
+| 3. Ecuación Beta | `1/T = 1/T0 + ln(R/R0) / B` | 1/291.65 + ln(3642/3540) / 3950 = 0.0034360 |
+| 4. Kelvin a °C | `1/(1/T) − 273.15` | 291.03 − 273.15 = **17.9 °C** |
+
+`math.log` es el logaritmo natural (ln).
+
+La fórmula del paso 2 depende de la posición del NTC. Con el NTC del lado de GND sería `R_fija × V / (3.3 − V)`: usar la fórmula de una conexión con la otra da temperaturas sin sentido.
+
+**Fuera de rango:** si el voltaje está fuera de 0.2 a 3.2 V, la función devuelve `None` (el "sin valor" de Python, como `NULL` en C) y el programa muestra `out of range`.
+
+- Con el NTC desconectado, la resistencia fija lleva el pin a 0 V. Pero `read_uv()` no devuelve 0: con una lectura cruda de 0, la calibración da **~142 mV** (medido). Un límite de 0.1 V dejaría pasar esa lectura y mostraría una temperatura falsa (~−20 °C); por eso el mínimo es 0.2 V, que con este NTC corresponde a una temperatura muy por debajo de la de cualquier cuarto.
+- Con el NTC en corto, el pin lee ~3.3 V. Además, con V = 0 la fórmula dividiría entre cero.
+
+**El ciclo:** con el botón suelto, apaga el LED y revisa cada 30 ms. Con el botón presionado, enciende el LED, lee, imprime y espera 500 ms; por eso, al soltar, el LED puede tardar hasta 500 ms en apagarse. `"{:.1f} C".format(t)` da un decimal, como `printf("%.1f")`. `None` se compara con `is not`, no con `!=`.
+
+### Calibración del NTC
+
+El NTC usado no es de 10 kΩ: a 18.5 °C mide **3 540 Ω** (con 10 kΩ nominales mediría ~13.4 kΩ a esa temperatura). Su valor no viene impreso.
+
+La ecuación Beta funciona con **cualquier par conocido de resistencia y temperatura**, no solo con 25 °C. Por eso la referencia es el punto medido: `R0 = 3540 Ω` a `T0 = 18.5 °C` (temperatura del cuarto según un termómetro). Esto evita suponer un valor nominal y absorbe otros errores pequeños, como que la fuente no sea exactamente 3.3 V. El valor equivalente a 25 °C sería 3540 / e^(3950 × (1/291.65 − 1/298.15)) ≈ **2.6 kΩ**.
+
+Un solo punto no permite medir B: se usa 3950, el valor más común. Cerca de 18.5 °C el error es mínimo y crece al alejarse; por ejemplo, si el B real fuera 3435, a 32 °C el programa marcaría ~1.5 °C de más. Para calibrar B haría falta un segundo punto conocido (por ejemplo, agua con hielo a 0 °C).
+
+### Problemas encontrados al armar
+
+| Síntoma | Causa | Solución |
+|---|---|---|
+| LDR y NTC en 142 mV fijos y el botón sin respuesta | Alimentación del protoboard desconectada | Reconectar 3V3 y GND |
+| NTC en ~2.42 V constante, sin reaccionar al calor, y caídas a 0 al tocarlo | Las patas del NTC de perla son muy delgadas y el protoboard no las sujetaba; además, el pin compartía camino con el divisor de la LDR | Reacomodar el NTC en filas propias, con las patas firmes, y calentarlo sin tocar las patas |
+| Una lectura aislada de 18.5 kΩ | Contacto parcial: agrega resistencia en serie | Contacto firme; solo cuentan las lecturas estables |
+
+Para calentar el NTC sin moverlo ni mojarlo, se tocó la gota con un llavero de metal tibio.
+
+### Resultados
+
+**Ruido** (64 lecturas seguidas, sin tocar nada):
+
+| Sensor | Mínimo | Máximo | Variación | Tiempo de `read_uv()` |
+|---|---|---|---|---|
+| LDR | 2 723 mV | 2 740 mV | 17 mV | 91 µs |
+| NTC | 2 402 mV | 2 427 mV | 25 mV (≈ ±0.4 °C) | 86 µs |
+
+**Con el botón presionado** (47 lecturas, una cada ~502 ms):
+
+| Situación | LDR | NTC |
+|---|---|---|
+| Reposo | ~2 700 mV | 17.8 a 18.0 °C |
+| LDR tapada con el dedo | 1 150 a 1 260 mV | Sin cambio |
+| NTC con el llavero tibio | Sin cambio | Sube gradualmente hasta 25.4 °C |
+| Al retirar el llavero | Sin cambio | Baja gradualmente |
+
+Los sensores no se afectan entre sí: tapar la LDR no movió el NTC y calentar el NTC no movió la LDR.
+
+| Predicción | Resultado |
+|---|---|
+| Ruido de ±10 a 20 mV | Variación total de 17 y 25 mV |
+| LDR con luz: ~2 500 mV | ~2 700 mV |
+| LDR tapada: ~700 mV | ~1 200 mV: con esta luz el dedo deja pasar más |
+| NTC en reposo: 18.5 °C (punto de calibración) | 17.9 °C: 0.6 °C menos, dentro del ruido y de la variación de la temperatura del cuarto |
+| El NTC sube al calentarlo | Sube hasta 25.4 °C y regresa |
+
+### Observación: mantener presionado contra toggle
+
+El enunciado pide que las lecturas se hagan **mientras el botón está presionado**, y así se implementó: el programa lee el **nivel** del botón. Para lecturas largas (por ejemplo, mientras se calienta el NTC) resulta incómodo sostenerlo.
+
+Una alternativa más cómoda sería un **toggle**: una presión empieza las lecturas y otra las detiene. Se implementaría con la misma detección de flanco de la práctica 2a (`current == PRESSED and previous == RELEASED`) para alternar una bandera `reading`, y el ciclo leería mientras la bandera esté activa. No se eligió porque se aparta del enunciado; queda como recomendación.
