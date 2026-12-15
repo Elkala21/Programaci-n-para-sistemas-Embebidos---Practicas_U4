@@ -1,0 +1,9 @@
+# MicroPython firmware: downloaded from micropython.org, see README
+firmware/
+
+# MicroPython stubs for Pylance: installed with pip, see README
+typings/
+
+# Python cache
+__pycache__/
+*.pyc
