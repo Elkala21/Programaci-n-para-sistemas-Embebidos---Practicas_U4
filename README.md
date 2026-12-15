@@ -11,7 +11,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 4 | Interrupción que activa o desactiva el parpadeo | [`lab4_interrupt`](lab4_interrupt/main.py) | ✅ |
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | [`lab5_sensors`](lab5_sensors/main.py) | ✅ |
 | 6a | Brillo PWM que sube mientras se mantiene un botón | [`lab6a_pwm_button`](lab6a_pwm_button/main.py) | ✅ |
-| 6b | Potenciómetro (ADC) que controla el brillo PWM | `lab6b_pwm_pot` | Pendiente |
+| 6b | Potenciómetro (ADC) que controla el brillo PWM | [`lab6b_pwm_pot`](lab6b_pwm_pot/main.py) | ✅ |
 | 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | `lab7_gpio_class` | Pendiente |
 
 ---
@@ -723,4 +723,76 @@ Probado en la placa con un script de medición (la misma lógica más cronómetr
 | Brillo percibido | Casi al máximo desde ~30 % | Se vio subir gradual; la saturación no fue evidente a simple vista |
 
 La predicción de la duración fue un poco alta: el trabajo de cada vuelta (dos `duty_u16`, el `format` y la comparación) suma solo ~0.75 ms. Con 1024 × 5.75 ms = 5.89 s, el cálculo coincide con lo medido en el azul.
+## Práctica 6b: potenciómetro que controla el brillo PWM
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab6b_pwm_pot/main.py
+```
+
+Al girar el potenciómetro, el brillo del rojo del LED RGB va de apagado a máximo. Cada 50 ms se lee el ADC, se aplica al PWM y se imprime la lectura.
+
+```
+Pot: 41% | PWM: 26843
+```
+
+La parte del PWM (frecuencia, ciclo de trabajo, `duty_u16`) es la misma de la [práctica 6a](#qué-es-pwm); la del ADC (atenuación, `read_uv`), la de la [práctica 5](#código-bloque-por-bloque-5).
+
+### Código, bloque por bloque
+
+**Constantes**
+
+| Constante | Valor | Por qué |
+|---|---|---|
+| `RED_PIN` | `13` | Rojo del LED RGB |
+| `POT_PIN` | `35` | Cursor (pin central) del potenciómetro. ADC1 canal 7, solo entrada |
+| `PWM_FREQ_HZ` | `5000` | Igual que en la 6a |
+| `U16_MAX` | `65535` | Escala completa de `read_u16()` y de `duty_u16()` |
+| `PERCENT` | `100` | Escala del porcentaje que se imprime |
+| `READ_PERIOD_MS` | `50` | 20 lecturas por segundo, igual que el compañero: el LED responde sin retraso visible |
+
+**El ciclo:** no tiene ningún `if`. Leer, aplicar, imprimir y esperar:
+
+```python
+value = pot.read_u16()
+red.duty_u16(value)
+```
+
+### `read_u16()` y por qué no hay conversión
+
+| Método | Rango | Comentario |
+|---|---|---|
+| `read()` | 0 a 4095 | Lo usa el compañero. Obsoleto (`deprecated`); 12 bits del ADC del ESP32 |
+| `read_u16()` | 0 a 65535 | Estándar en todos los puertos. Es el valor crudo de 12 bits escalado a 16 bits, **sin calibrar** |
+| `read_uv()` | Microvoltios | Calibrado con los datos de fábrica (eFuse). Es el que se usó en la práctica 5 para calcular temperatura |
+
+El compañero lee 0–4095 y lo divide entre 4 para llegar a 0–1023, el rango de `duty()`. Aquí la entrada (`read_u16`) y la salida (`duty_u16`) usan la misma escala de 16 bits, así que la lectura se pasa directo: 0 apaga el LED y 65535 lo deja siempre encendido. Para controlar un brillo no hace falta calibrar, solo que el valor recorra todo el rango.
+
+### El porcentaje no es el voltaje
+
+Con la perilla quieta, `read_u16()` dio 8706 (13.3 % de la escala). Si fuera lineal sobre 3.3 V, serían ~0.44 V, pero `read_uv()` midió **590 mV**. La diferencia es que `read_u16()` no está calibrado: no incluye el desfase de ~142 mV que sí corrige `read_uv()` (el mismo piso de la práctica 5). Por eso el porcentaje impreso es **de la escala del ADC**, no del voltaje ni del ángulo de la perilla.
+
+### Zonas muertas en los extremos
+
+El ADC del ESP32 no es lineal cerca de 0 V ni arriba de ~3.1 V:
+
+- **Abajo:** por debajo de ~142 mV el ADC ya marca 0, así que el principio del giro deja el LED apagado.
+- **Arriba:** el ADC se satura antes de 3.3 V, así que el final del giro deja el LED al máximo.
+
+En la prueba aparecieron las dos (lecturas en 0 y en 65535 exactos en cada tope). Su tamaño en grados de giro **no se midió**, porque las lecturas en los extremos mezclan la zona muerta con el tiempo que la perilla estuvo quieta en el tope.
+
+### Resultados
+
+Probado en la placa con un script de medición: 5 s con la perilla quieta y 60 s girando de tope a tope.
+
+| Qué | Predicción | Medido |
+|---|---|---|
+| Tiempo de `read_u16()` | 50–100 µs | **55 µs** |
+| Ruido con la perilla quieta | ~±1 % | 8466 a 8850: **±0.3 %** (rango de 384 sobre 65535) |
+| Mínimo | 0 | 0, en los 4 topes inferiores |
+| Máximo | 65535 o cerca | 65535 exacto, en los 4 topes superiores |
+| Voltaje en los extremos (`read_uv`) | ~142 mV / ~3.1 V | 142 mV / 3.15 V |
+| Zonas muertas | Existen | Existen; tamaño no medido (ver arriba) |
+| Respuesta del LED | Sigue la perilla | "Funciona perfectamente" (observado a simple vista) |
+
+El ruido fue menor que el predicho (que se basó en los ±17 mV de la práctica 5); no se investigó la causa.
 
