@@ -15,6 +15,49 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | [`lab7_gpio_class`](lab7_gpio_class/main.py) | ✅ |
 | 8 | Múltiples controles por Wi‑Fi: la PC manda comandos a la ESP32 en modo AP | [`lab8_wifi_control`](lab8_wifi_control/) | ✅ |
 
+## Cómo probar todas las prácticas
+
+Todos los comandos se ejecutan en una terminal de VS Code abierta en la carpeta del repositorio, con la ESP32 en `COM7`. `Ctrl+C` detiene la práctica que esté corriendo.
+
+**0. Revisar que la placa tenga MicroPython** (si responde `micropython`, se puede seguir; si no, ver [Instalar o reinstalar MicroPython](#6-instalar-o-reinstalar-micropython)):
+
+```powershell
+py -3.12 -m mpremote connect COM7 exec "import sys; print(sys.implementation.name)"
+```
+
+La primera conexión después de grabar o reiniciar a veces falla con `could not enter raw repl`: basta con repetir el comando.
+
+| # | Comando | Qué hacer para probarla |
+|---|---|---|
+| 1 | `py -3.12 -m mpremote connect COM7 run lab1_blink/main.py` | Nada: el LED de la placa parpadea cada segundo |
+| 2a | `py -3.12 -m mpremote connect COM7 run lab2a_toggle/main.py` | Cada pulsación del botón 17 prende o apaga el LED de la placa |
+| 2b | `py -3.12 -m mpremote connect COM7 run lab2b_two_buttons/main.py` | Botón 17 enciende, botón 18 apaga el LED de la placa |
+| 3 | `py -3.12 -m mpremote connect COM7 cp -r lib : + run lab3_oled/main.py` | La OLED muestra el estado del botón 17; el botón 18 invierte los colores |
+| 4 | `py -3.12 -m mpremote connect COM7 run lab4_interrupt/main.py` | Cada pulsación del botón 17 inicia o detiene el parpadeo del LED de la placa |
+| 5 | `py -3.12 -m mpremote connect COM7 run lab5_sensors/main.py` | Mantener el botón 17: imprime luz (LDR) y temperatura (NTC); tapar la LDR o calentar el NTC cambia los valores |
+| 6a | `py -3.12 -m mpremote connect COM7 run lab6a_pwm_button/main.py` | Mantener el botón 17 sube el rojo, el 18 sube el azul; al llegar al máximo vuelven a 0 |
+| 6b | `py -3.12 -m mpremote connect COM7 run lab6b_pwm_pot/main.py` | Girar el potenciómetro cambia el brillo del rojo |
+| 7 | `py -3.12 -m mpremote connect COM7 run lab7_gpio_class/main.py` | Botón 17 prende o apaga el LED de la placa; botón 18 sube el rojo 10 % por pulsación |
+| 8 | Ver abajo | Usa dos terminales y la red Wi‑Fi de la ESP32 |
+
+**Práctica 8** (detalles en [su sección](#práctica-8-múltiples-controles-por-wifi)):
+
+```powershell
+# Terminal 1: servidor en la ESP32 (se queda corriendo)
+py -3.12 -m mpremote connect COM7 run lab8_wifi_control/Wifi_AP.py
+
+# Conectar la PC a la red Wi-Fi "EASO" (contraseña 12121212)
+
+# Terminal 2 (abrirla con el botón "+" o "dividir" del panel de terminal):
+# cliente en la PC (escribir PWM1 255, ON, OFF...; exit para salir)
+py -3.12 lab8_wifi_control/EspControl2.py
+
+# Al terminar: Ctrl+C en la terminal 1 y reiniciar la placa para apagar el servidor y la red EASO
+py -3.12 -m mpremote connect COM7 reset
+```
+
+Después, volver a la red Wi‑Fi normal.
+
 ---
 
 ## Hardware
@@ -57,6 +100,30 @@ Pot:   3V3 ── extremo │ centro ── GPIO35 │ extremo ── GND
    `.vscode/settings.json` ya apunta a la carpeta `typings/`.
 
 `firmware/` y `typings/` no se suben al repositorio porque se descargan.
+
+### Qué usa cada comando
+
+| Herramienta | Para qué |
+|---|---|
+| **Python 3.12** | Corre `mpremote` y el cliente de la práctica 8 |
+| **`py`** (lanzador de Python en Windows) | Elige la versión: `py -3.12` fuerza la 3.12 |
+| **mpremote** (1.29.0) | Habla con la ESP32: `run`, `cp`, `reset`, `repl`, `exec` |
+| **pyserial** | Abre el puerto `COM7`; lo instala `mpremote` y lo usa por dentro |
+| **esptool** | Borra el flash y graba el firmware. Aquí se usa el que viene con ESP-IDF (ver [glosario](#6-instalar-o-reinstalar-micropython)) |
+
+**¿Por qué `py -3.12` y no solo `py`?** En esta PC también está Python 3.13 (de la Microsoft Store) y es la versión por defecto, pero `mpremote` está instalado en la 3.12. Con `py` solo, el comando falla con `No module named mpremote`.
+
+### Extensiones de VS Code
+
+Ninguna es necesaria para **correr** las prácticas (eso lo hacen los comandos); sirven para **escribir** el código:
+
+| Extensión | Para qué |
+|---|---|
+| **Python** (`ms-python.python`) | Reconoce los `.py` y permite elegir el intérprete |
+| **Pylance** (`ms-python.vscode-pylance`) | Autocompletado y errores en rojo. Con los stubs de `typings/` reconoce `machine`, `network`, etc. |
+| **Python Debugger** (`ms-python.debugpy`) | Depurar Python en la PC (sirve para `EspControl2.py`, no para la ESP32) |
+
+Los stubs no son una extensión: son el paquete `micropython-esp32-stubs` en `typings/`, y solo le dicen a Pylance qué funciones tiene MicroPython. La ESP32 no los usa.
 
 ---
 
@@ -923,17 +990,32 @@ Probado en la placa con un script de medición (la misma lógica más contadores
 | A simple vista | — | "Todo funcionó" |
 ## Práctica 8: múltiples controles por Wi‑Fi
 
-En la ESP32 (se queda corriendo; muestra cada cliente que se conecta):
+Se necesitan **dos terminales** de VS Code, porque el servidor ocupa la primera mientras corre. Las dos son PowerShell, abiertas en la carpeta del repositorio. Para abrir la segunda:
+
+| Forma | Cómo |
+|---|---|
+| Dividir (recomendada) | Ícono de **dividir terminal** en el panel de la terminal: las dos quedan lado a lado, servidor a un lado y cliente al otro |
+| Botón `+` | Ícono **`+`** en el panel de la terminal; se cambia entre ellas en la lista de la derecha |
+| Menú | **Terminal → Nueva terminal** |
+| Atajo | `Ctrl + Shift + ñ` (teclado latino) o `` Ctrl + Shift + ` `` (teclado inglés) |
+
+**Terminal 1: servidor en la ESP32.** Se queda corriendo y muestra `Cliente conectado: ...` con cada comando:
 
 ```powershell
 py -3.12 -m mpremote connect COM7 run lab8_wifi_control/Wifi_AP.py
 ```
 
-Después, **conectar la PC a la red Wi‑Fi `EASO`** (contraseña `12121212`) y, en otra terminal:
+Debe imprimir `Modo AP activado...` y `Servidor TCP listo en IP: 192.168.4.1`.
+
+**Conectar la PC:** en el ícono de Wi‑Fi de Windows, conectarse a **`EASO`** (contraseña `12121212`). Si Windows dice "Sin internet", mantenerse conectado: la red solo llega a la ESP32. Mientras tanto, la PC no tiene internet (salvo por cable).
+
+**Terminal 2: cliente en la PC.** Escribir comandos (`PWM1 255`, `PWM2 50`, `ON`, `OFF`…) y `exit` para salir:
 
 ```powershell
 py -3.12 lab8_wifi_control/EspControl2.py
 ```
+
+**Al terminar:** detener el servidor (ver [Detener el servidor](#detener-el-servidor)) y volver a la red Wi‑Fi normal.
 
 La ESP32 crea su propia red Wi‑Fi y un servidor TCP. El programa de la PC le manda comandos de texto y muestra la respuesta.
 
@@ -1016,11 +1098,37 @@ Con `"PWM1 255"`:
 | `duty = int(valor * 1023 / 255)` | `1023` | Escala 0..255 al 0..1023 de `duty()` |
 | `if canal in pwm_pins` | `True` | Revisa que el canal exista en el diccionario |
 
+`parts` es una lista (lo más parecido a un array), pero `valor` es un solo número entero: `parts[1]` es el texto `"128"` y `int()` lo convierte.
+
+**La validación de rango (*clamp*):** `max(0, min(255, valor))` se lee de adentro hacia afuera. `min(a, b)` devuelve el menor y `max(a, b)` el mayor; las comas separan dos argumentos, no es una lista.
+
+1. `min(255, valor)` pone el **techo**: si `valor` pasa de 255, queda en 255.
+2. `max(0, ...)` pone el **piso**: si queda por debajo de 0, queda en 0.
+3. El resultado se guarda otra vez en `valor`.
+
+| `valor` que llega | `min(255, valor)` | `max(0, ...)` | Final |
+|---|---|---|---|
+| `128` | 128 | 128 | 128, sin cambio |
+| `999` | **255** | 255 | 255, recortado arriba |
+| `-5` | −5 | **0** | 0, recortado abajo |
+
+En C sería `if (valor > 255) valor = 255; if (valor < 0) valor = 0;`. El caso `-5` no se probó en la placa; `999` sí (respondió `ajustado a 255`).
+
 El `try/except` atrapa cualquier error al interpretar, por ejemplo `int("abc")` o un comando sin valor (`parts[1]` no existe), y responde `Error en comando PWM` en lugar de detener el servidor.
 
 **`ON` / `OFF`:** `"ON" in request` busca el texto en cualquier parte del comando. Como `PWM` se revisa primero, un comando `PWM...` nunca llega aquí. `Pin(5, Pin.OUT)` crea el pin como salida cada vez que se usa.
 
 ### El cliente
+
+**Para qué sirve:** el servidor de la ESP32 no hace nada solo; espera conexiones en el puerto 80. Hace falta un **cliente** que se conecte y le mande el texto: esa es la mitad que corre en la PC. Es la misma relación que entre un navegador (cliente) y una página web (servidor).
+
+| | Servidor (`Wifi_AP.py`) | Cliente (`EspControl2.py`) |
+|---|---|---|
+| Dónde corre | ESP32, con MicroPython | PC, con Python normal |
+| Qué hace | Espera conexiones, lee el comando, mueve los PWMs y responde | Lee lo que se escribe, se conecta, lo manda e imprime la respuesta |
+| Quién empieza | Espera | Inicia la conexión |
+
+**¿Venía en la práctica?** No como código. La diapositiva solo trae el servidor y pide: *"crea un script de Python (llamado EspControl2.py) que haga tu PC cliente del ESP32 y que con ella mande los comandos requeridos para controlar los PWMs y leds"*. Escribirlo es parte de la práctica; por eso sí sigue las reglas de estilo del repositorio.
 
 | Parte | Qué hace |
 |---|---|
@@ -1031,6 +1139,29 @@ El `try/except` atrapa cualquier error al interpretar, por ejemplo `int("abc")` 
 | `sendall()` | Manda todo el texto (`send()` podría mandar solo una parte) |
 | `except OSError` | Sin conexión a `EASO`, servidor apagado o tiempo agotado: imprime el error y pide otro comando en vez de terminar |
 | `exit` | Termina el programa |
+
+**Cómo se comunican los dos programas.** No hay un "salto" de un archivo al otro: los dos corren al mismo tiempo, cada uno en su máquina, y en ciertas líneas **se quedan esperando** al otro. `accept()` y `recv()` son *bloqueantes*: detienen el programa en esa línea hasta que llega algo por la red. Cada línea del `try` del cliente tiene su pareja en el servidor:
+
+| Paso | PC (`EspControl2.py`, dentro del `try`) | ESP32 (`Wifi_AP.py`) |
+|---|---|---|
+| 0 | `input()`: espera a que se escriba el comando | Detenida en `s.accept()`, esperando un cliente |
+| 1 | `create_connection(...)` se conecta | `accept()` despierta y devuelve `conn, addr`; imprime `Cliente conectado` |
+| 2 | `sendall(command.encode())` manda `b"PWM1 128"` | `conn.recv(1024)` recibe los bytes y `.decode()` los vuelve texto |
+| 3 | `client.recv(...)` espera la respuesta | Interpreta el comando y ajusta el PWM |
+| 4 | `recv` despierta con la respuesta | `conn.send(response.encode())` |
+| 5 | Sale del `with` (cierra) e imprime la respuesta | `conn.close()` y vuelve a `s.accept()` |
+
+Si la ESP32 no contesta (servidor apagado o PC fuera de `EASO`), el paso 1 espera hasta 5 s y lanza un error que atrapa `except OSError`: el `try` existe porque **la red puede fallar**, no por el comando.
+
+### Detener el servidor
+
+| Forma | Qué hacer | Qué pasa |
+|---|---|---|
+| `Ctrl+C` en la terminal 1 | Presionar `Ctrl+C` | Detiene el programa en la placa y cierra `mpremote`. Es la forma normal |
+| Reiniciar la placa | `py -3.12 -m mpremote connect COM7 reset` o el botón **EN** | El servidor desaparece: `run` lo cargó solo en la RAM, no lo guardó en la placa |
+| Desconectar el USB | — | Igual que reiniciar |
+
+Si `Ctrl+C` no responde (el servidor está bloqueado en `accept()` esperando un cliente), cerrar la terminal y reiniciar la placa con el botón EN o con `reset`. Al reiniciar, el servidor no vuelve a arrancar solo, porque nunca se guardó en la placa.
 
 ### Resultados
 
