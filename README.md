@@ -12,7 +12,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 5 | Lectura de NTC y LDR por ADC mientras se presiona un botón | [`lab5_sensors`](lab5_sensors/main.py) | ✅ |
 | 6a | Brillo PWM que sube mientras se mantiene un botón | [`lab6a_pwm_button`](lab6a_pwm_button/main.py) | ✅ |
 | 6b | Potenciómetro (ADC) que controla el brillo PWM | [`lab6b_pwm_pot`](lab6b_pwm_pot/main.py) | ✅ |
-| 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | `lab7_gpio_class` | Pendiente |
+| 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | [`lab7_gpio_class`](lab7_gpio_class/main.py) | ✅ |
 
 ---
 
@@ -795,4 +795,129 @@ Probado en la placa con un script de medición: 5 s con la perilla quieta y 60 s
 | Respuesta del LED | Sigue la perilla | "Funciona perfectamente" (observado a simple vista) |
 
 El ruido fue menor que el predicho (que se basó en los ±17 mV de la práctica 5); no se investigó la causa.
+## Práctica 7: clase `Gpio`
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab7_gpio_class/main.py
+```
+
+Una sola clase, `Gpio`, cubre los cuatro usos de un pin de las prácticas anteriores:
+
+| Modo | Constructor | Antes se usó en |
+|---|---|---|
+| Salida digital | `Gpio.digital_out(pin)` | Prácticas 1, 2a, 2b |
+| Salida PWM | `Gpio.pwm_out(pin, freq)` | Prácticas 6a, 6b |
+| Entrada por polling | `Gpio.input_poll(pin)` | Prácticas 2a, 2b, 3, 5 |
+| Entrada por interrupción | `Gpio.input_irq(pin, handler)` | Práctica 4 |
+
+La demo usa los cuatro a la vez:
+
+- **Botón 17 (polling):** cada pulsación prende o apaga el LED de la placa.
+- **Botón 18 (interrupción):** cada pulsación sube el brillo del rojo un 10 %; después del 100 % vuelve a 0 %.
+
+```
+Red: 10 %
+Red: 20 %
+```
+
+### La clase
+
+```python
+class Gpio:
+    def __init__(self, io):
+        self._io = io
+        self._level = 0
+```
+
+**`__init__`** es el constructor: Python lo llama solo cada vez que se crea un objeto. Guarda dos atributos:
+
+| Atributo | Qué guarda |
+|---|---|
+| `self._io` | El objeto de MicroPython que hace el trabajo: un `Pin` (salida digital o entrada) o un `PWM` |
+| `self._level` | El paso de brillo actual (0 a 10). Solo se usa en modo PWM |
+
+En Python los atributos no se declaran en la clase como en C++ (`Pin* io;`): existen desde que se les asigna un valor, normalmente en `__init__`.
+
+**`self`** es el objeto sobre el que se trabaja, como `this` en C++. En Python se escribe siempre como primer parámetro de cada método; al llamar `led.toggle()`, Python pasa `led` como `self`.
+
+### `@classmethod`: constructores con nombre
+
+Python no tiene sobrecarga: una clase solo puede tener un `__init__` (si se escriben dos, el segundo reemplaza al primero sin avisar). Para tener "varios constructores" se usan métodos de clase:
+
+```python
+@classmethod
+def digital_out(cls, pin_id):
+    return cls(Pin(pin_id, Pin.OUT, value=0))
+```
+
+| Parte | Qué es | En C++ sería |
+|---|---|---|
+| `@classmethod` | Decorador: una etiqueta que hace que el método pertenezca a la clase y no a un objeto | `static` |
+| `cls` | Primer parámetro; Python lo llena solo con la clase (`Gpio`) | El nombre de la clase |
+| `cls(...)` | Crea un objeto nuevo y llama a `__init__` | `Gpio(...)` |
+
+Qué pasa al escribir `led = Gpio.digital_out(2)`:
+
+1. Python llama a `digital_out` con `cls = Gpio` y `pin_id = 2`.
+2. Se crea `Pin(2, Pin.OUT, value=0)`.
+3. `cls(...)` crea el objeto `Gpio`; `__init__` guarda el `Pin` en `self._io`.
+4. Se devuelve el objeto y queda en `led`.
+
+Cada constructor crea lo que su modo necesita (un `Pin` de salida, un `PWM`, un `Pin` de entrada con pull-up, o uno con interrupción) y se lo entrega a `__init__`. Por eso no hace falta ningún `if` para elegir el modo.
+
+### Los guiones bajos
+
+| Forma | Ejemplo | Significado | ¿Python lo hace cumplir? |
+|---|---|---|---|
+| `nombre` | `toggle` | Público | — |
+| `_nombre` | `_io`, `_level` | Interno: "no usar desde fuera de la clase", como `private` en C++ | No, es solo una convención; `led._io` funciona |
+| `__nombre__` | `__init__` | Nombre reservado que Python llama solo en momentos específicos | Sí: el constructor tiene que llamarse exactamente `__init__` |
+
+Python no tiene compilador que revise tipos ni acceso: todo se resuelve al ejecutar.
+
+### Métodos
+
+| Método | Para qué modo | Qué hace |
+|---|---|---|
+| `toggle()` | Salida digital | Invierte el nivel del pin (`Pin.toggle()`) |
+| `step()` | Salida PWM | Sube un paso de brillo; después de 100 % vuelve a 0 con `%`, como en la [práctica 6a](#práctica-6a-brillo-pwm-que-sube-mientras-se-mantiene-un-botón). Devuelve el paso nuevo para imprimirlo |
+| `value()` | Entradas | Lee el botón: 0 presionado, 1 suelto |
+
+`LEVELS = 11` da los pasos 0 %, 10 %, …, 100 %. El brillo se escala igual que en la 6a: `nivel * 65535 // 10`.
+
+### La demo
+
+Todo lo que usa la demo ya estaba probado en prácticas anteriores; solo cambia que ahora pasa por la clase:
+
+- **El manejador de la interrupción** es el de la [práctica 4](#práctica-4-interrupción-que-activa-o-detiene-el-parpadeo) línea por línea: ambos flancos, ventana antirrebote de 200 ms y el soltar solo reinicia la ventana. La única diferencia es la acción final: en vez de cambiar `blinking`, llama a `red.step()`.
+- **El ciclo `while`** es el de la [práctica 2a](#práctica-2a-botón-toggle): lee cada 30 ms y hace toggle en el flanco de bajada, ahora con `poll_button.value()` y `led.toggle()`.
+
+`red` se crea antes que `irq_button` porque el manejador usa `red`: si la interrupción se activara antes de que `red` existiera, fallaría.
+
+### Diferencias con la versión del compañero
+
+| Tema | Compañero | Esta versión | Por qué |
+|---|---|---|---|
+| Elegir el modo | Los constructores pasan un texto (`"digital_out"`, `"pwm"`…) y `__init__` lo compara en una cadena `if/elif` | Cada constructor crea directamente su `Pin` o `PWM` | Las reglas de estilo no permiten `elif`; el resultado es el mismo |
+| Lógica invertida | Parámetro `inv_logic` | No incluida | El LED de la placa y el RGB (cátodo común) encienden con 1 |
+| Brillo | `fade()` con `duty()` de 0 a 1023, pasos de 100 | `step()` con `duty_u16()`, pasos de 10 % | Igual que en las prácticas 6a y 6b |
+| Antirrebote del polling | `sleep_ms(300)` después de cada toggle | Detección de flanco cada 30 ms | La de la práctica 2a; no bloquea el ciclo |
+| Antirrebote de la interrupción | Solo flanco de bajada, ventana de 400 ms | Ambos flancos, ventana de 200 ms y revisión del nivel | La versión de la práctica 4, que filtró los rebotes al soltar |
+
+### Limitación conocida
+
+Los cuatro objetos son de la misma clase, así que nada impide llamar un método que no corresponde a su modo, por ejemplo `led.step()` sobre una salida digital. No hay compilador que lo detecte: falla al ejecutarse, porque un `Pin` no tiene `duty_u16()`. La versión del compañero tiene la misma limitación. La alternativa sería una clase por modo (herencia), pero eso ya no es "una sola clase".
+
+### Resultados
+
+Probado en la placa con un script de medición (la misma lógica más contadores): 10 pulsaciones del botón 17 y luego 12 del botón 18.
+
+| Qué | Predicción | Medido |
+|---|---|---|
+| Toggles del botón 17 (polling) | 10 | 10, sin dobles |
+| LED de la placa al final | Apagado | Apagado |
+| Pasos de brillo del botón 18 (interrupción) | 12 | 12, sin dobles |
+| Brillo del rojo al final | 10 % (100 % → 0 % en la pulsación 11) | 10 % |
+| Llamadas a la interrupción | ~24 (presionar y soltar) | 33: los 9 rebotes extra los descartó la ventana antirrebote |
+| A simple vista | — | "Todo funcionó" |
 
