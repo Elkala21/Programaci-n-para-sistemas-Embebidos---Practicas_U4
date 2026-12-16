@@ -13,6 +13,7 @@ Prácticas de la unidad 4 de **Programación para Sistemas Embebidos**, escritas
 | 6a | Brillo PWM que sube mientras se mantiene un botón | [`lab6a_pwm_button`](lab6a_pwm_button/main.py) | ✅ |
 | 6b | Potenciómetro (ADC) que controla el brillo PWM | [`lab6b_pwm_pot`](lab6b_pwm_pot/main.py) | ✅ |
 | 7 | Clase `Gpio`: salida digital, PWM, entrada por polling y por interrupción | [`lab7_gpio_class`](lab7_gpio_class/main.py) | ✅ |
+| 8 | Múltiples controles por Wi‑Fi: la PC manda comandos a la ESP32 en modo AP | [`lab8_wifi_control`](lab8_wifi_control/) | ✅ |
 
 ---
 
@@ -920,4 +921,133 @@ Probado en la placa con un script de medición (la misma lógica más contadores
 | Brillo del rojo al final | 10 % (100 % → 0 % en la pulsación 11) | 10 % |
 | Llamadas a la interrupción | ~24 (presionar y soltar) | 33: los 9 rebotes extra los descartó la ventana antirrebote |
 | A simple vista | — | "Todo funcionó" |
+## Práctica 8: múltiples controles por Wi‑Fi
+
+En la ESP32 (se queda corriendo; muestra cada cliente que se conecta):
+
+```powershell
+py -3.12 -m mpremote connect COM7 run lab8_wifi_control/Wifi_AP.py
+```
+
+Después, **conectar la PC a la red Wi‑Fi `EASO`** (contraseña `12121212`) y, en otra terminal:
+
+```powershell
+py -3.12 lab8_wifi_control/EspControl2.py
+```
+
+La ESP32 crea su propia red Wi‑Fi y un servidor TCP. El programa de la PC le manda comandos de texto y muestra la respuesta.
+
+```
+  PC (EspControl2.py)                        ESP32 (Wifi_AP.py)
+  ───────────────────       Wi-Fi "EASO"     ──────────────────
+  escribe "PWM1 255"  ──── TCP, puerto 80 ──▶  lee el texto
+                                                rojo al máximo
+  imprime la respuesta ◀── "PWM1 ajustado a 255"
+```
+
+| Comando | Qué hace | Respuesta |
+|---|---|---|
+| `PWM0 <0-255>` | Brillo del LED de la placa (GPIO 2) | `PWM0 ajustado a <valor>` |
+| `PWM1 <0-255>` | Brillo del rojo (GPIO 13) | `PWM1 ajustado a <valor>` |
+| `PWM2 <0-255>` | Brillo del verde (GPIO 12) | `PWM2 ajustado a <valor>` |
+| `PWM3 <0-255>` | Brillo del azul (GPIO 14) | `PWM3 ajustado a <valor>` |
+| `ON` / `OFF` | Enciende / apaga el GPIO 5 | `LED encendido` / `LED apagado` |
+
+El servidor `Wifi_AP.py` es el código de la diapositiva de la práctica. Por eso **no sigue las reglas de estilo** del resto del repositorio (usa `elif`, `else`, `try` y números sin constante) y sus mensajes están en español: se dejó igual para poder explicarlo tal cual se dio. Solo cambiaron los pines (ver abajo). El cliente `EspControl2.py` no venía en la diapositiva y sí sigue las reglas.
+
+### Por qué cambiaron los pines
+
+| Canal | Diapositiva | Aquí | Motivo |
+|---|---|---|---|
+| `PWM0` | 2 | 2 | LED de la placa, igual |
+| `PWM1` | 4 | 13 | Rojo del RGB; en el 4 no hay nada conectado |
+| `PWM2` | 16 | 12 | Verde del RGB; en el 16 no hay nada conectado. El 12 es pin de arranque, pero solo importa al encender: como salida después del arranque no hay problema |
+| `PWM3` | 17 | 14 | Azul del RGB. **En el 17 está un botón a GND**: con el pin como salida en alto, presionar el botón hace un corto entre la salida y GND |
+| `ON`/`OFF` | 5 | 5 | Igual. No hay nada conectado, así que responde pero no se ve nada |
+
+### El servidor, bloque por bloque
+
+**Modo Access Point**
+
+```python
+ap = network.WLAN(network.AP_IF)
+ap.active(True)
+ap.config(essid="EASO", password="12121212", authmode=4)
+```
+
+| Elemento | Significado |
+|---|---|
+| `network.WLAN(network.AP_IF)` | Interfaz Wi‑Fi en modo **AP** (*Access Point*): la ESP32 crea la red, como un router. La alternativa es `STA_IF` (*station*): la ESP32 se conecta a una red que ya existe |
+| `active(True)` | Enciende el radio Wi‑Fi |
+| `essid` | Nombre de la red |
+| `password` | Contraseña; WPA2 pide al menos 8 caracteres |
+| `authmode=4` | Tipo de seguridad: `0` abierta, `1` WEP, `2` WPA‑PSK, `3` WPA2‑PSK, `4` WPA/WPA2‑PSK (acepta las dos) |
+| `ap.ifconfig()[0]` | `ifconfig()` devuelve `(ip, máscara, gateway, dns)`; `[0]` es la IP. En modo AP siempre es `192.168.4.1` |
+
+La ESP32 también reparte direcciones a quien se conecta (DHCP): la PC recibió `192.168.4.2`.
+
+**Salidas PWM:** un diccionario relaciona el número de canal con su salida, así el comando `PWM2` se resuelve con `pwm_pins[2]`. Usa `duty()` (0 a 1023, ver [práctica 6a](#práctica-6a-brillo-pwm-que-sube-mientras-se-mantiene-un-botón)) a 1000 Hz, y todas empiezan en 0.
+
+**El servidor TCP**
+
+| Llamada | Qué hace |
+|---|---|
+| `socket.socket(AF_INET, SOCK_STREAM)` | Crea un *socket*: el extremo de una conexión de red. `AF_INET` = IPv4, `SOCK_STREAM` = TCP (conexión confiable y ordenada; la alternativa `SOCK_DGRAM` es UDP) |
+| `s.bind(('0.0.0.0', 80))` | Lo asocia al puerto 80 en todas las interfaces (`0.0.0.0`). El 80 es el puerto de HTTP, pero aquí se usa para texto simple |
+| `s.listen(1)` | Lo pone a escuchar; deja 1 conexión en espera mientras se atiende otra |
+| `conn, addr = s.accept()` | **Se bloquea** hasta que un cliente se conecta. Devuelve un socket nuevo para hablar con ese cliente (`conn`) y su dirección (`addr` = IP y puerto) |
+| `conn.recv(1024)` | Lee hasta 1024 bytes de lo que mandó el cliente |
+| `.decode()` / `.encode()` | Por la red viajan bytes: `decode()` los pasa a texto y `encode()` el texto a bytes |
+| `conn.send(...)` | Manda la respuesta |
+| `conn.close()` | Cierra la conexión con ese cliente; el servidor vuelve a `accept()` y espera al siguiente |
+
+Se atiende **un comando por conexión**: el cliente se conecta, manda, recibe y la conexión se cierra.
+
+**Interpretar el comando `PWM`**
+
+Con `"PWM1 255"`:
+
+| Línea | Resultado | Para qué |
+|---|---|---|
+| `canal = int(request[3])` | `1` | El cuarto carácter (`P`=0, `W`=1, `M`=2, `1`=3) es el canal |
+| `parts = request.split()` | `["PWM1", "255"]` | Separa por espacios |
+| `valor = int(parts[1])` | `255` | El texto del valor a número |
+| `valor = max(0, min(255, valor))` | `255` | Lo limita a 0..255: `999` queda en `255`, `-5` en `0` |
+| `duty = int(valor * 1023 / 255)` | `1023` | Escala 0..255 al 0..1023 de `duty()` |
+| `if canal in pwm_pins` | `True` | Revisa que el canal exista en el diccionario |
+
+El `try/except` atrapa cualquier error al interpretar, por ejemplo `int("abc")` o un comando sin valor (`parts[1]` no existe), y responde `Error en comando PWM` en lugar de detener el servidor.
+
+**`ON` / `OFF`:** `"ON" in request` busca el texto en cualquier parte del comando. Como `PWM` se revisa primero, un comando `PWM...` nunca llega aquí. `Pin(5, Pin.OUT)` crea el pin como salida cada vez que se usa.
+
+### El cliente
+
+| Parte | Qué hace |
+|---|---|
+| `ESP32_IP = "192.168.4.1"` | La IP fija de la ESP32 en modo AP |
+| `input("> ").strip()` | Lee un comando del teclado y quita espacios de los extremos |
+| `socket.create_connection((ip, puerto), timeout=5)` | Crea el socket y se conecta en un paso. Si la ESP32 no responde en 5 s, lanza un error |
+| `with ... as client:` | Cierra el socket solo al terminar el bloque, aunque haya error |
+| `sendall()` | Manda todo el texto (`send()` podría mandar solo una parte) |
+| `except OSError` | Sin conexión a `EASO`, servidor apagado o tiempo agotado: imprime el error y pide otro comando en vez de terminar |
+| `exit` | Termina el programa |
+
+### Resultados
+
+Servidor corriendo en la placa; cliente ejecutado desde la PC conectada a `EASO`:
+
+| Comando | Predicción | Respuesta recibida |
+|---|---|---|
+| `PWM1 255` | `PWM1 ajustado a 255` | `PWM1 ajustado a 255` |
+| `PWM2 50` | `PWM2 ajustado a 50` | `PWM2 ajustado a 50` |
+| `PWM3 999` | Se recorta: `ajustado a 255` | `PWM3 ajustado a 255` |
+| `PWM7 100` | `Canal PWM inválido` | `Canal PWM inválido` |
+| `PWM1 abc` | `Error en comando PWM` | `Error en comando PWM` |
+| `ON` / `OFF` | `LED encendido` / `LED apagado` | `LED encendido` / `LED apagado` |
+| `hola` | `Comando no válido` | `Comando no válido` |
+| `PWM0 128` | `PWM0 ajustado a 128` | `PWM0 ajustado a 128` |
+
+- El servidor registró 17 conexiones (el cliente se corrió dos veces), todas desde `192.168.4.2`, cada una con un puerto distinto de la PC: el sistema operativo asigna un puerto temporal a cada conexión nueva.
+- Los comandos inválidos no detuvieron el servidor.
+- El tiempo de respuesta de cada comando no se midió.
 
