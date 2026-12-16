@@ -73,6 +73,7 @@ Después, volver a la red Wi‑Fi normal.
 | LDR | 34 | ADC1, solo entrada |
 | NTC (~2.6 kΩ a 25 °C, ver [calibración](#calibración-del-ntc)) | 32 | ADC1, con resistencia fija de 10 kΩ |
 | Potenciómetro | 35 | ADC1, solo entrada |
+| LED de la práctica 8 | 23 | Salida `ON`/`OFF`, con su resistencia a GND |
 
 Los sensores analógicos usan ADC1, porque el ADC2 no se puede leer mientras el Wi‑Fi está activo.
 
@@ -1033,7 +1034,7 @@ La ESP32 crea su propia red Wi‑Fi y un servidor TCP. El programa de la PC le m
 | `PWM1 <0-255>` | Brillo del rojo (GPIO 13) | `PWM1 ajustado a <valor>` |
 | `PWM2 <0-255>` | Brillo del verde (GPIO 12) | `PWM2 ajustado a <valor>` |
 | `PWM3 <0-255>` | Brillo del azul (GPIO 14) | `PWM3 ajustado a <valor>` |
-| `ON` / `OFF` | Enciende / apaga el GPIO 5 | `LED encendido` / `LED apagado` |
+| `ON` / `OFF` | Enciende / apaga el LED del GPIO 23 | `LED encendido` / `LED apagado` |
 
 El servidor `Wifi_AP.py` es el código de la diapositiva de la práctica. Por eso **no sigue las reglas de estilo** del resto del repositorio (usa `elif`, `else`, `try` y números sin constante) y sus mensajes están en español: se dejó igual para poder explicarlo tal cual se dio. Solo cambiaron los pines (ver abajo). El cliente `EspControl2.py` no venía en la diapositiva y sí sigue las reglas.
 
@@ -1045,7 +1046,7 @@ El servidor `Wifi_AP.py` es el código de la diapositiva de la práctica. Por es
 | `PWM1` | 4 | 13 | Rojo del RGB; en el 4 no hay nada conectado |
 | `PWM2` | 16 | 12 | Verde del RGB; en el 16 no hay nada conectado. El 12 es pin de arranque, pero solo importa al encender: como salida después del arranque no hay problema |
 | `PWM3` | 17 | 14 | Azul del RGB. **En el 17 está un botón a GND**: con el pin como salida en alto, presionar el botón hace un corto entre la salida y GND |
-| `ON`/`OFF` | 5 | 5 | Igual. No hay nada conectado, así que responde pero no se ve nada |
+| `ON`/`OFF` | 5 | 23 | En el 5 no hay nada conectado; se agregó un LED (con su resistencia a GND) en el GPIO 23 para que el comando se vea |
 
 ### El servidor, bloque por bloque
 
@@ -1116,7 +1117,7 @@ En C sería `if (valor > 255) valor = 255; if (valor < 0) valor = 0;`. El caso `
 
 El `try/except` atrapa cualquier error al interpretar, por ejemplo `int("abc")` o un comando sin valor (`parts[1]` no existe), y responde `Error en comando PWM` en lugar de detener el servidor.
 
-**`ON` / `OFF`:** `"ON" in request` busca el texto en cualquier parte del comando. Como `PWM` se revisa primero, un comando `PWM...` nunca llega aquí. `Pin(5, Pin.OUT)` crea el pin como salida cada vez que se usa.
+**`ON` / `OFF`:** `"ON" in request` busca el texto en cualquier parte del comando. Como `PWM` se revisa primero, un comando `PWM...` nunca llega aquí. `Pin(23, Pin.OUT)` crea el pin como salida cada vez que se usa.
 
 ### El cliente
 
@@ -1175,6 +1176,7 @@ Servidor corriendo en la placa; cliente ejecutado desde la PC conectada a `EASO`
 | `PWM7 100` | `Canal PWM inválido` | `Canal PWM inválido` |
 | `PWM1 abc` | `Error en comando PWM` | `Error en comando PWM` |
 | `ON` / `OFF` | `LED encendido` / `LED apagado` | `LED encendido` / `LED apagado` |
+| `ON` / `OFF` con el LED en el GPIO 23 | El LED enciende y apaga | Funcionó (observado a simple vista, después de cambiar el pin 5 por el 23) |
 | `hola` | `Comando no válido` | `Comando no válido` |
 | `PWM0 128` | `PWM0 ajustado a 128` | `PWM0 ajustado a 128` |
 

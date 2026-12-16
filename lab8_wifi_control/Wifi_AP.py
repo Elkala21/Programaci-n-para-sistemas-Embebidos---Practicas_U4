@@ -62,12 +62,12 @@ while True:
         except Exception as e:
             response = "Error en comando PWM"
 
-    # Pin 5 has nothing connected in this hardware
+    # Pin 23: LED added for this lab (slide: pin 5)
     elif "ON" in request:
-        Pin(5, Pin.OUT).on()
+        Pin(23, Pin.OUT).on()
         response = "LED encendido"
     elif "OFF" in request:
-        Pin(5, Pin.OUT).off()
+        Pin(23, Pin.OUT).off()
         response = "LED apagado"
     # Text -> bytes; then close so the next client can connect
     conn.send(response.encode())
