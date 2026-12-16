@@ -973,6 +973,68 @@ Todo lo que usa la demo ya estaba probado en prácticas anteriores; solo cambia 
 | Antirrebote del polling | `sleep_ms(300)` después de cada toggle | Detección de flanco cada 30 ms | La de la práctica 2a; no bloquea el ciclo |
 | Antirrebote de la interrupción | Solo flanco de bajada, ventana de 400 ms | Ambos flancos, ventana de 200 ms y revisión del nivel | La versión de la práctica 4, que filtró los rebotes al soltar |
 
+### Preguntas sobre la clase
+
+**¿Qué son los atributos y dónde están?** Son solo dos, `_pin_or_pwm` y `_level`, y se crean en `__init__`. Pertenecen **al objeto**, no a los métodos: los tres métodos usan el mismo par. Cada objeto tiene el suyo:
+
+| Objeto | `_pin_or_pwm` | `_level` |
+|---|---|---|
+| `led` | `Pin(2, OUT)` | 0 (no se usa) |
+| `red` | `PWM(Pin(13))` | cambia con cada pulsación |
+| `poll_button` | `Pin(17, IN, PULL_UP)` | 0 (no se usa) |
+| `irq_button` | `Pin(18, IN, PULL_UP)` con interrupción | 0 (no se usa) |
+
+Por dentro, cada objeto guarda sus atributos en un diccionario propio (`led.__dict__`): `self._pin_or_pwm = pin_or_pwm` escribe la llave `"_pin_or_pwm"`, y `self._pin_or_pwm` la lee después. Si no lleva `self.` adelante, no es atributo.
+
+**¿`pin_id`, `freq` y `handler` son atributos?** No. Son **parámetros** de los `@classmethod`: existen solo mientras el método corre. Se usan para crear el `Pin` o el `PWM` y se descartan; esos datos quedan dentro del `Pin`/`PWM` (el periférico ya quedó configurado). Igual con `pin_or_pwm`, el parámetro de `__init__`: desaparece al terminar, pero antes se guarda en `self._pin_or_pwm`.
+
+| Tipo | Ejemplo | Dónde vive | Cuánto dura |
+|---|---|---|---|
+| Atributo | `self._level` | En el objeto | Mientras exista el objeto |
+| Parámetro / variable local | `pin_id`, `level` en el manejador | En la función | Hasta que la función termina |
+
+Por eso `_level` tiene que ser atributo: si fuera variable local de `step()`, empezaría en 0 en cada pulsación y el brillo nunca pasaría del 10 %.
+
+**¿Todos los `def` son métodos?** Todos los que están **dentro** de la clase (con sangría bajo `class Gpio:`). Lo que decide es la sangría, no el decorador:
+
+| Tipo | Cuáles | Primer parámetro | Se llama sobre |
+|---|---|---|---|
+| Constructor | `__init__` | `self` (el objeto nuevo) | Nadie lo llama directo: Python lo llama en `cls(...)` |
+| Método de clase (`@classmethod`) | `digital_out`, `pwm_out`, `input_poll`, `input_irq` | `cls` (la clase) | La clase: `Gpio.digital_out(2)` |
+| Método de instancia | `toggle`, `step`, `value` | `self` (el objeto) | Un objeto: `led.toggle()` |
+
+`on_irq_button_change` **no** es método: está sin sangría, fuera de la clase. Es una función normal que se registra como manejador en el pin.
+
+**¿Qué es `self`?** El objeto sobre el que se llama el método. `red.step()` es lo mismo que `Gpio.step(red)`: Python pasa el objeto de antes del punto como primer argumento. Así `step()` sabe de cuál objeto leer y escribir `_level`. En C++ es `this`, pero en Python hay que escribirlo como primer parámetro.
+
+**¿Por qué `step()` sube de uno en uno?** Por `self._level = (self._level + 1) % LEVELS`: suma 1 al nivel guardado, `% 11` lo regresa a 0 después de 10, y el resultado se guarda otra vez en el objeto. La siguiente llamada parte del valor nuevo. Solo el manejador la llama, una vez por pulsación válida.
+
+**¿De dónde viene `toggle`?** Hay dos con el mismo nombre:
+
+```python
+def toggle(self):               # Gpio.toggle: written here
+    self._pin_or_pwm.toggle()   # Pin.toggle: comes from MicroPython
+```
+
+`Pin.toggle()` es de la clase `Pin` del módulo `machine` (`from machine import Pin, PWM`), escrita en C dentro del firmware. `Gpio.toggle()` no hace el trabajo: se lo **delega** al `Pin` que tiene guardado. Lo mismo `value()` (→ `Pin.value()`) y `step()` (→ `PWM.duty_u16()`).
+
+**¿Cómo sabe Python que `_pin_or_pwm` es un `Pin`?** No lo sabe al escribir el código: lo averigua **al ejecutar** cada línea. Las variables no tienen tipo; los objetos sí (cada objeto sabe de qué clase es). En `self._pin_or_pwm.toggle()`:
+
+1. `self` → el objeto `led`.
+2. `._pin_or_pwm` → busca ese atributo en `led` y encuentra el `Pin` que guardó `__init__`.
+3. `.toggle` → ese objeto es un `Pin`: busca `toggle` en la clase `Pin` y lo encuentra.
+4. `()` → lo ejecuta.
+
+Si `_pin_or_pwm` fuera un `PWM`, la misma línea buscaría `toggle` en `PWM`, no lo encontraría y fallaría con `AttributeError`. Esto se llama *duck typing*: importa que el objeto **tenga** el método cuando se le pide, no su tipo declarado.
+
+| | C++ | Python |
+|---|---|---|
+| ¿Quién tiene el tipo? | La variable (`Pin* pin_or_pwm`) | El objeto |
+| ¿Cuándo se decide qué `toggle` se llama? | Al compilar (o con `virtual`, al ejecutar) | Siempre al ejecutar |
+| ¿Cuándo se detecta que no existe? | Al compilar | Al ejecutar esa línea |
+
+**¿Cómo sabe el programa si un pin es entrada o salida?** No es implícito: se dice en cada constructor, con `Pin.OUT`, `Pin.IN, Pin.PULL_UP` o `PWM(...)`. MicroPython escribe esa configuración en los registros del GPIO (como `gpio_set_direction()` en ESP-IDF), y el pin queda así en el hardware. Lo que **no** guarda la clase es un atributo con el modo (el compañero sí tiene `self._mode`); el modo solo se nota en qué objeto quedó en `_pin_or_pwm`.
+
 ### Limitación conocida
 
 Los cuatro objetos son de la misma clase, así que nada impide llamar un método que no corresponde a su modo, por ejemplo `led.step()` sobre una salida digital. No hay compilador que lo detecte: falla al ejecutarse, porque un `Pin` no tiene `duty_u16()`. La versión del compañero tiene la misma limitación. La alternativa sería una clase por modo (herencia), pero eso ya no es "una sola clase".
