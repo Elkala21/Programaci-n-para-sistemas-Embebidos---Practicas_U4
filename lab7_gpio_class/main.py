@@ -29,8 +29,8 @@ DEBOUNCE_MS = 200
 
 class Gpio:
     # Constructor: stores the object that does the work (Pin or PWM)
-    def __init__(self, io):
-        self._io = io
+    def __init__(self, pin_or_pwm):
+        self._pin_or_pwm = pin_or_pwm
         # Brightness step, used only in PWM mode
         self._level = 0
 
@@ -56,17 +56,17 @@ class Gpio:
 
     # Digital output: invert the level
     def toggle(self):
-        self._io.toggle()
+        self._pin_or_pwm.toggle()
 
     # PWM output: next brightness step, back to 0 after the maximum
     def step(self):
         self._level = (self._level + 1) % LEVELS
-        self._io.duty_u16(self._level * U16_MAX // (LEVELS - 1))
+        self._pin_or_pwm.duty_u16(self._level * U16_MAX // (LEVELS - 1))
         return self._level
 
     # Input: 0 pressed, 1 released
     def value(self):
-        return self._io.value()
+        return self._pin_or_pwm.value()
 
 
 # Time of the last button change that passed the debounce

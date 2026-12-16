@@ -892,8 +892,8 @@ Red: 20 %
 
 ```python
 class Gpio:
-    def __init__(self, io):
-        self._io = io
+    def __init__(self, pin_or_pwm):
+        self._pin_or_pwm = pin_or_pwm
         self._level = 0
 ```
 
@@ -901,10 +901,10 @@ class Gpio:
 
 | Atributo | Qué guarda |
 |---|---|
-| `self._io` | El objeto de MicroPython que hace el trabajo: un `Pin` (salida digital o entrada) o un `PWM` |
+| `self._pin_or_pwm` | El objeto de MicroPython que hace el trabajo: un `Pin` (salida digital o entrada) o un `PWM`; de ahí el nombre |
 | `self._level` | El paso de brillo actual (0 a 10). Solo se usa en modo PWM |
 
-En Python los atributos no se declaran en la clase como en C++ (`Pin* io;`): existen desde que se les asigna un valor, normalmente en `__init__`.
+En Python los atributos no se declaran en la clase como en C++ (`Pin* pin_or_pwm;`): existen desde que se les asigna un valor, normalmente en `__init__`.
 
 **`self`** es el objeto sobre el que se trabaja, como `this` en C++. En Python se escribe siempre como primer parámetro de cada método; al llamar `led.toggle()`, Python pasa `led` como `self`.
 
@@ -928,7 +928,7 @@ Qué pasa al escribir `led = Gpio.digital_out(2)`:
 
 1. Python llama a `digital_out` con `cls = Gpio` y `pin_id = 2`.
 2. Se crea `Pin(2, Pin.OUT, value=0)`.
-3. `cls(...)` crea el objeto `Gpio`; `__init__` guarda el `Pin` en `self._io`.
+3. `cls(...)` crea el objeto `Gpio`; `__init__` guarda el `Pin` en `self._pin_or_pwm`.
 4. Se devuelve el objeto y queda en `led`.
 
 Cada constructor crea lo que su modo necesita (un `Pin` de salida, un `PWM`, un `Pin` de entrada con pull-up, o uno con interrupción) y se lo entrega a `__init__`. Por eso no hace falta ningún `if` para elegir el modo.
@@ -938,7 +938,7 @@ Cada constructor crea lo que su modo necesita (un `Pin` de salida, un `PWM`, un 
 | Forma | Ejemplo | Significado | ¿Python lo hace cumplir? |
 |---|---|---|---|
 | `nombre` | `toggle` | Público | — |
-| `_nombre` | `_io`, `_level` | Interno: "no usar desde fuera de la clase", como `private` en C++ | No, es solo una convención; `led._io` funciona |
+| `_nombre` | `_pin_or_pwm`, `_level` | Interno: "no usar desde fuera de la clase", como `private` en C++ | No, es solo una convención; `led._pin_or_pwm` funciona |
 | `__nombre__` | `__init__` | Nombre reservado que Python llama solo en momentos específicos | Sí: el constructor tiene que llamarse exactamente `__init__` |
 
 Python no tiene compilador que revise tipos ni acceso: todo se resuelve al ejecutar.
